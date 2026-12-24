@@ -378,7 +378,7 @@ const App: React.FC = () => {
           {isPicking ? (
             <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_300px]">
               <MapSheet>
-                <MapPicker selected={location} onLocationSelect={handleLocationSelect} />
+                <MapPicker theme={theme} selected={location} onLocationSelect={handleLocationSelect} />
               </MapSheet>
               <div className="space-y-6">
                 {location && (

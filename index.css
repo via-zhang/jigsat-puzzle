@@ -83,9 +83,10 @@
     background: rgb(10 18 16 / 0.7);
   }
 
+  /* Accent dot, a gap, then a ring, so it reads on both land and sea. */
   .map-pin {
-    @apply rounded-full border-[3px] border-white bg-[#15211e];
-    box-shadow: 0 0 0 2px #15211e;
+    @apply rounded-full bg-accent;
+    box-shadow: 0 0 0 4px rgb(var(--paper)), 0 0 0 6px rgb(var(--accent));
   }
 }
 
@@ -103,21 +104,47 @@
   @apply figures whitespace-nowrap text-[11px] leading-none text-ink;
 }
 
-/* Leaflet */
+/* Leaflet. Prefixed with .leaflet-container to outrank its own stylesheet. */
 .leaflet-container {
   font: inherit;
   background: rgb(var(--well));
+  cursor: crosshair;
 }
+/* Esri's dark tiles are neutral grey; this shifts them towards the site's green-black. */
 .dark .leaflet-tile-pane {
-  filter: invert(1) hue-rotate(180deg) brightness(0.8) saturate(0.5);
+  filter: sepia(1) hue-rotate(110deg) saturate(0.6) brightness(0.85);
 }
-
-.dark .leaflet-control-attribution {
-  background: rgb(var(--paper) / 0.9);
+.leaflet-container .leaflet-bar {
+  border: 1px solid rgb(var(--ink));
+  border-radius: 0;
+  box-shadow: none;
+}
+.leaflet-container .leaflet-bar a {
+  width: 44px;
+  height: 44px;
+  border-radius: 0;
+  border-color: rgb(var(--ink));
+  background: rgb(var(--paper));
   color: rgb(var(--ink));
+  font-size: 22px;
+  line-height: 42px;
 }
-.dark .leaflet-control-attribution a {
-  color: rgb(var(--accent));
+.leaflet-container .leaflet-bar a:hover {
+  background: rgb(var(--ink));
+  color: rgb(var(--paper));
+}
+.leaflet-container .leaflet-bar a.leaflet-disabled {
+  background: rgb(var(--paper));
+  color: rgb(var(--muted) / 0.5);
+}
+.leaflet-container .leaflet-control-attribution {
+  background: rgb(var(--paper) / 0.85);
+  color: rgb(var(--muted));
+  font-size: 11px;
+}
+.leaflet-container .leaflet-control-attribution a {
+  color: inherit;
+  text-decoration: underline;
 }
 
 @keyframes scan {

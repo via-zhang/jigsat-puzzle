@@ -55,14 +55,14 @@ The puzzle is laid out like a printed map:
 *   **Accent color:** sampled from the current true-color image, then darkened or lightened until it has at least 4.5:1 contrast with the background (`services/placeAccent.ts`).
 
 ### 5. Security
-Production builds include a Content Security Policy (`vite.config.ts`) that allows only the site's own files, Microsoft Planetary Computer and OpenStreetMap tiles. If you add another outside service, add it to the policy too.
+Production builds include a Content Security Policy (`vite.config.ts`) that allows only the site's own files, Microsoft Planetary Computer and Esri's map tiles. If you add another outside service, add it to the policy too.
 
 ## Technologies Used
 
 *   **Frontend:** React 19, TypeScript
 *   **Styling:** Tailwind CSS, compiled at build time
 *   **Type:** Archivo, self-hosted through Fontsource
-*   **Mapping:** Leaflet
+*   **Mapping:** Leaflet, with Esri Gray Canvas basemaps
 *   **Icons:** Lucide React
 *   **API:** Microsoft Planetary Computer STAC & Data APIs
 

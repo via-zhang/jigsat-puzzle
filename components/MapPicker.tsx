@@ -1,21 +1,39 @@
 import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
+import type { Theme } from '../services/placeAccent';
 import { GeoLocation } from '../types';
 
 /** Sentinel-2 does not image the poles, and the crop box degenerates there. */
 const MAX_LATITUDE = 80;
 
-const pinIcon = L.divIcon({ className: 'map-pin', iconSize: [18, 18], iconAnchor: [9, 9] });
+/** Esri Gray Canvas: a plain base map plus a separate layer of borders and names. The host is allowed in vite.config.ts. */
+const TILE_URL = 'https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/World_{style}_{layer}/MapServer/tile/{z}/{y}/{x}';
+const TILE_STYLES: Record<Theme, string> = { dark: 'Dark_Gray', light: 'Light_Gray' };
+const ATTRIBUTION = 'Esri, HERE, Garmin, &copy; OpenStreetMap contributors, and the GIS user community';
+
+const TILE_SIZE = 256;
+const WORLD: L.LatLngBoundsLiteral = [[-85, -180], [85, 180]];
+
+const pinIcon = L.divIcon({ className: 'map-pin', iconSize: [16, 16], iconAnchor: [8, 8] });
+
+/** Lowest whole zoom level at which the world covers the container, so no blank edges show. */
+const getCoverZoom = ({ clientWidth, clientHeight }: HTMLElement): number =>
+  Math.max(1, Math.ceil(Math.log2(Math.max(clientWidth, clientHeight) / TILE_SIZE)));
+
+const createTiles = (theme: Theme) =>
+  L.layerGroup(['Base', 'Reference'].map((layer) =>
+    L.tileLayer(TILE_URL, { style: TILE_STYLES[theme], layer, attribution: ATTRIBUTION, noWrap: true } as L.TileLayerOptions)
+  ));
 
 interface MapPickerProps {
+  theme: Theme;
   selected: GeoLocation | null;
   onLocationSelect: (lat: number, lng: number) => void;
 }
 
-export const MapPicker: React.FC<MapPickerProps> = ({ selected, onLocationSelect }) => {
+export const MapPicker: React.FC<MapPickerProps> = ({ theme, selected, onLocationSelect }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
-  const markerRef = useRef<L.Marker | null>(null);
   // The map is created once, so its click handler reads the latest callback from here.
   const onSelectRef = useRef(onLocationSelect);
   onSelectRef.current = onLocationSelect;
@@ -23,43 +41,54 @@ export const MapPicker: React.FC<MapPickerProps> = ({ selected, onLocationSelect
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
-    const map = L.map(container, { minZoom: 1 }).setView([15, 0], 1);
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-      noWrap: true,
-      maxZoom: 19,
-      bounds: [[-90, -180], [90, 180]],
-    }).addTo(map);
+    const coverZoom = getCoverZoom(container);
+    const map = L.map(container, {
+      minZoom: coverZoom,
+      maxZoom: 12,
+      maxBounds: WORLD,
+      maxBoundsViscosity: 1,
+      zoomControl: false,
+    }).setView([25, 0], coverZoom);
+    map.attributionControl.setPrefix(false);
+    L.control.zoom({ position: 'topright' }).addTo(map);
     map.on('click', ({ latlng }) => {
       const lat = Math.max(-MAX_LATITUDE, Math.min(MAX_LATITUDE, latlng.lat));
       onSelectRef.current(lat, latlng.wrap().lng);
     });
     mapRef.current = map;
 
-    const observer = new ResizeObserver(() => map.invalidateSize());
+    const observer = new ResizeObserver(() => {
+      map.invalidateSize();
+      map.setMinZoom(getCoverZoom(container));
+    });
     observer.observe(container);
     return () => {
       observer.disconnect();
       map.remove();
       mapRef.current = null;
-      markerRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    if (!mapRef.current) return;
+    const tiles = createTiles(theme).addTo(mapRef.current);
+    return () => { tiles.remove(); };
+  }, [theme]);
 
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !selected) return;
     const position: L.LatLngTuple = [selected.lat, selected.lng];
-    if (markerRef.current) markerRef.current.setLatLng(position);
-    else markerRef.current = L.marker(position, { icon: pinIcon, keyboard: false, interactive: false }).addTo(map);
+    const pin = L.marker(position, { icon: pinIcon, keyboard: false, interactive: false }).addTo(map);
     if (!map.getBounds().contains(position)) map.panTo(position);
+    return () => { pin.remove(); };
   }, [selected]);
 
   return <div ref={containerRef} aria-label="World map" className="relative z-0 h-[55vh] max-h-[520px] min-h-[300px] w-full" />;
 };
 
 /** Typed alternative to clicking the map, for keyboard and screen reader users. */
-export const CoordinateForm: React.FC<Omit<MapPickerProps, 'selected'>> = ({ onLocationSelect }) => {
+export const CoordinateForm: React.FC<Pick<MapPickerProps, 'onLocationSelect'>> = ({ onLocationSelect }) => {
   const [lat, setLat] = useState('');
   const [lng, setLng] = useState('');
 

@@ -12,7 +12,7 @@ const CONTENT_SECURITY_POLICY = [
   "script-src 'self'",
   "style-src 'self'",
   "font-src 'self'",
-  "img-src 'self' blob: data: https://planetarycomputer.microsoft.com https://tile.openstreetmap.org",
+  "img-src 'self' blob: data: https://planetarycomputer.microsoft.com https://services.arcgisonline.com",
   "connect-src 'self' https://planetarycomputer.microsoft.com",
   "base-uri 'none'",
   "form-action 'none'",
