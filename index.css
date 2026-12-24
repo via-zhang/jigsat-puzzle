@@ -1,0 +1,135 @@
+@import '@fontsource-variable/archivo/wdth.css';
+@import 'leaflet/dist/leaflet.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: light;
+    --paper: 238 242 239;
+    --well: 211 220 215;
+    --ink: 21 33 30;
+    --muted: 78 94 88;
+    /* Fallback; App.tsx replaces it with a colour sampled from the current image. */
+    --accent: 138 75 31;
+    /* Picked-up pieces. Has to stand out from any imagery, so it never changes. */
+    --signal: 255 212 0;
+  }
+
+  .dark {
+    color-scheme: dark;
+    --paper: 20 32 29;
+    --well: 10 18 16;
+    --ink: 227 235 230;
+    --muted: 157 176 168;
+    --accent: 224 163 107;
+  }
+
+  body {
+    @apply bg-paper font-sans text-ink antialiased;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
+  :focus-visible {
+    outline: 3px solid rgb(var(--accent));
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  /* Condensed lettering for place names and headings. */
+  .lettering {
+    font-stretch: 72%;
+    font-weight: 650;
+    line-height: 1;
+    text-wrap: balance;
+  }
+
+  .figures {
+    font-stretch: 85%;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .btn {
+    @apply flex min-h-[44px] w-full items-center justify-center gap-2 border border-ink px-4 py-2 text-sm font-semibold;
+  }
+  .btn:hover:not(:disabled) {
+    @apply bg-ink text-paper;
+  }
+  .btn-primary {
+    @apply border-accent bg-accent text-paper;
+  }
+  .btn:disabled {
+    @apply cursor-default opacity-50;
+  }
+
+  .field {
+    @apply min-h-[44px] w-full border border-muted bg-paper px-2 text-base text-ink;
+  }
+
+  /* Loading: one line sweeping down the frame, the way the satellite scans the ground. */
+  .scanline {
+    @apply absolute inset-x-0 top-0 h-full border-t-2 border-accent;
+    animation: scan 2.4s linear infinite;
+  }
+
+  .dialog {
+    @apply m-auto w-[calc(100%-2rem)] max-w-sm border border-ink bg-paper p-6 text-ink;
+  }
+  .dialog::backdrop {
+    background: rgb(10 18 16 / 0.7);
+  }
+
+  .map-pin {
+    @apply rounded-full border-[3px] border-white bg-[#15211e];
+    box-shadow: 0 0 0 2px #15211e;
+  }
+}
+
+/* Caps the board so it, the scale bar and the colour key fit in the window. */
+:root {
+  --board-width: max(320px, min(680px, calc(100vh - 15rem)));
+}
+.board-width {
+  width: 100%;
+  max-width: var(--board-width);
+}
+
+.sheet-label {
+  position: absolute;
+  @apply figures whitespace-nowrap text-[11px] leading-none text-ink;
+}
+
+/* Leaflet */
+.leaflet-container {
+  font: inherit;
+  background: rgb(var(--well));
+}
+.dark .leaflet-tile-pane {
+  filter: invert(1) hue-rotate(180deg) brightness(0.8) saturate(0.5);
+}
+
+.dark .leaflet-control-attribution {
+  background: rgb(var(--paper) / 0.9);
+  color: rgb(var(--ink));
+}
+.dark .leaflet-control-attribution a {
+  color: rgb(var(--accent));
+}
+
+@keyframes scan {
+  from { transform: translateY(0); }
+  to { transform: translateY(100%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

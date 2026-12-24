@@ -188,8 +188,7 @@ const createCanvas = (size: number) => {
  */
 export const generateMosaic = async (
   bbox: number[],
-  date: string,
-  _visMode?: VisMode
+  date: string
 ): Promise<MosaicData> => {
   const items = await getMosaicItems(bbox, date);
   if (items.length === 0) throw new Error("No imagery available for this date.");

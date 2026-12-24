@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { PuzzleType } from '../App';
+import { PuzzleType } from '../types';
 
 // --- Constants & Interfaces ---
 
@@ -15,7 +15,21 @@ interface PuzzleBoardProps {
   jigsawTray: number[];
   onJigsawDrop: (tileId: number, slotIndex: number) => void;
   onJigsawToTray: (tileId: number) => void;
+  /** Wraps the board (not the tray), so the caller can draw the map sheet around it. */
+  renderFrame: (board: React.ReactNode) => React.ReactNode;
 }
+
+const gridStyle = (gridSize: number): React.CSSProperties => ({
+  gridTemplateColumns: `repeat(${gridSize}, minmax(0, 1fr))`,
+  gridTemplateRows: `repeat(${gridSize}, minmax(0, 1fr))`,
+});
+
+/** Runs an action on Enter or Space, for elements that cannot be real buttons. */
+const onActivate = (action: () => void) => (e: React.KeyboardEvent) => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  e.preventDefault();
+  action();
+};
 
 // --- Helper Functions for Jigsaw Geometry ---
 
@@ -125,7 +139,7 @@ const TileContent: React.FC<TileContentProps> = ({
         const step = gridSize > 1 ? 100 / (gridSize - 1) : 0;
 
         return (
-            <div className="w-full h-full relative overflow-hidden bg-slate-900"
+            <div className="w-full h-full relative overflow-hidden bg-well"
                  style={{ transform: `rotate(${rotation}deg)`, transition: 'transform 0.3s ease' }}>
                 <div
                     className="absolute inset-0 pointer-events-none"
@@ -135,7 +149,7 @@ const TileContent: React.FC<TileContentProps> = ({
                       backgroundPosition: `${col * step}% ${row * step}%`,
                     }}
                 />
-                <div className={`absolute inset-0 pointer-events-none ${isSelected ? 'ring-4 ring-inset ring-amber-400' : 'border border-white/20 dark:border-white/10 shadow-[inset_0_0_10px_rgba(0,0,0,0.1)]'}`}></div>
+                <div className={`absolute inset-0 pointer-events-none ${isSelected ? 'ring-4 ring-inset ring-signal' : 'border border-white/20'}`}></div>
             </div>
         );
     }
@@ -150,7 +164,7 @@ const TileContent: React.FC<TileContentProps> = ({
     return (
         <svg
             viewBox="-50 -50 200 200"
-            className={`w-full h-full drop-shadow-lg ${GRAB_CLASSES}`}
+            className={`w-full h-full ${GRAB_CLASSES}`}
             style={{ overflow: 'visible' }}
             onPointerDown={onPointerDown}
         >
@@ -175,7 +189,7 @@ const TileContent: React.FC<TileContentProps> = ({
                 <path d={pathData} fill="none" stroke="rgba(255,255,255,0.6)" strokeWidth="1.5" vectorEffect="non-scaling-stroke" style={{ pointerEvents: 'none' }}/>
                 <path d={pathData} fill="none" stroke="rgba(0,0,0,0.3)" strokeWidth="1.5" vectorEffect="non-scaling-stroke" transform="translate(0.5, 0.5)" style={{ pointerEvents: 'none' }}/>
                 {isSelected && (
-                    <path d={pathData} fill="none" stroke="#fbbf24" strokeWidth="4" vectorEffect="non-scaling-stroke" style={{ pointerEvents: 'none' }}/>
+                    <path d={pathData} fill="none" className="stroke-signal" strokeWidth="4" vectorEffect="non-scaling-stroke" style={{ pointerEvents: 'none' }}/>
                 )}
             </g>
         </svg>
@@ -199,7 +213,7 @@ interface DragState {
 export const PuzzleBoard: React.FC<PuzzleBoardProps> = ({
     imageUrl, gridSize, isGameActive, mode,
     rotations, onRotationChange,
-    jigsawBoard, jigsawTray, onJigsawDrop, onJigsawToTray
+    jigsawBoard, jigsawTray, onJigsawDrop, onJigsawToTray, renderFrame
 }) => {
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [selectedTile, setSelectedTile] = useState<number | null>(null);
@@ -299,6 +313,7 @@ export const PuzzleBoard: React.FC<PuzzleBoardProps> = ({
 
   /** Tap-to-place: tap a piece to pick it up, then tap a slot (or another piece) to place it. */
   const handleTileTap = (tileId: number) => {
+    if (!isGameActive) return;
     if (selectedTile === null || selectedTile === tileId) {
       setSelectedTile(selectedTile === tileId ? null : tileId);
       return;
@@ -425,71 +440,108 @@ export const PuzzleBoard: React.FC<PuzzleBoardProps> = ({
             onPointerDown={useShapedTiles ? undefined : handleDown}
             onClick={(e) => e.stopPropagation()}
             onContextMenu={(e) => e.preventDefault()}
-            className={`${GRAB_CLASSES} ${useShapedTiles ? `absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[200%] h-[200%] pointer-events-none ${isSelected ? 'z-40' : 'z-10 hover:z-30'}` : `w-full h-full rounded-sm shadow-sm transition-transform cursor-grab active:cursor-grabbing ${isSelected ? 'scale-105' : ''}`} ${isDraggingThis ? 'opacity-30' : 'opacity-100'}`}
+            className={`${GRAB_CLASSES} ${useShapedTiles ? `absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[200%] h-[200%] pointer-events-none ${isSelected ? 'z-40' : 'z-10 hover:z-30'}` : `w-full h-full cursor-grab active:cursor-grabbing`} ${isDraggingThis ? 'opacity-30' : 'opacity-100'}`}
         >
             <TileContent tileId={tileId} gridSize={gridSize} imageUrl={imageUrl} isShaped={useShapedTiles} isSelected={isSelected} scope={location} onPointerDown={useShapedTiles ? handleDown : undefined} />
         </div>
       );
   };
 
+  const position = (index: number) => `Row ${Math.floor(index / gridSize) + 1}, column ${(index % gridSize) + 1}`;
+
   if (mode === PuzzleType.ROTATE) {
-    return (
-        <div className="relative w-full max-w-[500px] aspect-square bg-slate-200 dark:bg-slate-800 shadow-2xl rounded-lg overflow-hidden border-4 border-slate-300 dark:border-slate-600">
-            <div className="grid h-full w-full gap-1 bg-slate-300 dark:bg-slate-900 p-1" style={{ gridTemplateColumns: `repeat(${gridSize}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${gridSize}, minmax(0, 1fr))` }}>
-                {rotations.map((rotationCount, index) => (
-                    // touch-action: manipulation stops iOS double-tap-to-zoom when tapping quickly.
-                    <div key={index} onClick={() => isGameActive && onRotationChange(index)} className={`relative overflow-hidden rounded-sm shadow-sm bg-slate-900 outline-none touch-manipulation select-none [-webkit-user-select:none] [-webkit-touch-callout:none] ${isGameActive ? 'cursor-pointer' : 'cursor-default'}`} style={{ WebkitTapHighlightColor: 'transparent' }}>
-                        <TileContent tileId={index} gridSize={gridSize} imageUrl={imageUrl} rotation={rotationCount * 90} isShaped={false} />
-                    </div>
-                ))}
-            </div>
-        </div>
+    return renderFrame(
+      <div className="grid aspect-square w-full gap-0.5 bg-ink" style={gridStyle(gridSize)}>
+        {rotations.map((turns, index) => (
+          // touch-action: manipulation stops iOS double-tap-to-zoom when tapping quickly.
+          <button
+            key={index}
+            type="button"
+            disabled={!isGameActive}
+            aria-label={`${position(index)}, ${turns % 4 === 0 ? 'upright' : `turned ${(turns % 4) * 90} degrees`}`}
+            onClick={() => onRotationChange(index)}
+            className={`relative overflow-hidden touch-manipulation select-none [-webkit-user-select:none] [-webkit-touch-callout:none] [-webkit-tap-highlight-color:transparent] focus-visible:z-10 ${isGameActive ? 'cursor-pointer' : 'cursor-default'}`}
+          >
+            <TileContent tileId={index} gridSize={gridSize} imageUrl={imageUrl} rotation={turns * 90} isShaped={false} />
+          </button>
+        ))}
+      </div>
     );
   }
 
   const hasSelection = selectedTile !== null;
 
+  const board = (
+    <div className={`grid aspect-square w-full bg-well ${useShapedTiles ? 'overflow-hidden' : 'gap-0.5'}`} style={gridStyle(gridSize)}>
+      {jigsawBoard.map((tileId, slotIndex) => (
+        <div
+          key={slotIndex}
+          data-slot-index={slotIndex}
+          role="button"
+          tabIndex={isGameActive ? 0 : -1}
+          aria-disabled={!isGameActive}
+          aria-pressed={tileId !== null && tileId === selectedTile}
+          aria-label={`${position(slotIndex)}, ${tileId === null ? 'empty' : 'filled'}`}
+          {...(useShapedTiles && tileId !== null ? grabAreaProps(tileId) : {})}
+          onClick={tileId === null ? () => handleSlotTap(slotIndex) : undefined}
+          onKeyDown={(e) => {
+            if (tileId !== null && isGameActive && (e.key === 'Delete' || e.key === 'Backspace')) {
+              e.preventDefault();
+              onJigsawToTray(tileId);
+              return;
+            }
+            onActivate(() => (tileId === null ? handleSlotTap(slotIndex) : handleTileTap(tileId)))(e);
+          }}
+          className={`relative flex items-center justify-center focus-visible:z-50 focus-visible:-outline-offset-4 ${useShapedTiles && tileId !== null ? `${GRAB_CLASSES} ${isGameActive ? 'cursor-grab' : ''}` : 'touch-manipulation'} ${tileId === null ? `border ${hasSelection ? 'cursor-pointer border-ink bg-signal/25' : 'border-ink/20'}` : ''} ${useShapedTiles ? 'overflow-visible' : 'overflow-hidden'}`}
+        >
+          {tileId !== null && renderTile(tileId, 'board')}
+        </div>
+      ))}
+    </div>
+  );
+
   return (
     <>
-        <div ref={containerRef} className="flex flex-col gap-6 w-full max-w-[500px]">
-            <div className="relative w-full aspect-square bg-slate-200 dark:bg-slate-800 shadow-xl rounded-lg overflow-hidden border-4 border-slate-300 dark:border-slate-600">
-                <div className={`grid h-full w-full bg-slate-300 dark:bg-slate-900 ${useShapedTiles ? 'gap-0' : 'gap-1 p-1'}`} style={{ gridTemplateColumns: `repeat(${gridSize}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${gridSize}, minmax(0, 1fr))` }}>
-                    {jigsawBoard.map((tileId, slotIndex) => (
-                        <div
-                            key={slotIndex}
-                            data-slot-index={slotIndex}
-                            {...(useShapedTiles && tileId !== null ? grabAreaProps(tileId) : {})}
-                            onClick={tileId === null ? () => handleSlotTap(slotIndex) : undefined}
-                            className={`relative flex items-center justify-center ${useShapedTiles && tileId !== null ? `${GRAB_CLASSES} ${isGameActive ? 'cursor-grab' : ''}` : 'touch-manipulation'} ${tileId === null ? `border border-dashed m-0.5 rounded-sm ${hasSelection ? 'bg-amber-100/60 dark:bg-amber-500/10 border-amber-400 cursor-pointer' : 'bg-slate-200/50 dark:bg-slate-800/50 border-slate-400 dark:border-slate-700'}` : ''} ${useShapedTiles ? 'overflow-visible z-0' : 'overflow-hidden'}`}
-                        >
-                            {tileId !== null ? renderTile(tileId, 'board') : <div className="text-slate-400 dark:text-slate-600 font-mono text-xs opacity-50 select-none pointer-events-none">{slotIndex + 1}</div>}
-                        </div>
-                    ))}
-                </div>
-            </div>
+        <div ref={containerRef} className="flex w-full flex-col gap-6 xl:flex-row">
+            {/* 8rem is the view picker beside the board. */}
+            <div className="min-w-0 xl:max-w-[calc(var(--board-width)+8rem)] xl:flex-1">{renderFrame(board)}</div>
 
-            <div
+            <section
+                aria-label="Loose pieces"
                 onClick={handleTrayTap}
-                className={`select-none [-webkit-user-select:none] [-webkit-touch-callout:none] min-h-[140px] w-full bg-slate-100 dark:bg-slate-900/50 rounded-xl border-2 border-slate-200 dark:border-slate-700 p-4 pb-8 transition-all ${jigsawTray.length === 0 ? 'opacity-50' : 'opacity-100'}`}
+                className="min-h-[140px] w-full shrink-0 select-none xl:w-80 pb-6 [-webkit-touch-callout:none] [-webkit-user-select:none]"
                 data-tray="true"
             >
-                <div className="text-xs font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider mb-6 text-center select-none">
-                    Puzzle Tray {jigsawTray.length === 0 && "(Empty)"}
-                    {hasSelection && <span className="block mt-1 normal-case tracking-normal font-medium text-amber-600 dark:text-amber-400">Tap a slot to place the highlighted piece</span>}
-                </div>
-                <div className={`${useShapedTiles ? `grid ${gridSize === 5 ? 'grid-cols-4 sm:grid-cols-5' : 'grid-cols-3 sm:grid-cols-4'} w-full gap-y-14 place-items-center` : 'flex flex-wrap justify-center items-center gap-4'}`}>
-                    {jigsawTray.map((tileId) => (
-                        <div key={tileId} {...(useShapedTiles ? grabAreaProps(tileId) : {})} className={`relative flex items-center justify-center ${useShapedTiles ? `w-14 h-14 ${GRAB_CLASSES} ${isGameActive ? 'cursor-grab' : ''}` : 'w-16 h-16 md:w-20 md:h-20 shadow-md bg-slate-300 dark:bg-slate-800 rounded-md overflow-hidden ring-1 ring-slate-900/10'}`}>
+                <h2 className="lettering text-2xl">Loose pieces</h2>
+                <p role="status" className="mb-6 mt-1 min-h-[2.5rem] text-sm text-muted">
+                    {hasSelection
+                      ? 'Now choose a square on the map for the highlighted piece.'
+                      : jigsawTray.length === 0
+                        ? 'All pieces are on the map.'
+                        : `${jigsawTray.length} left. Drag one onto the map, or tap it and then a square.`}
+                </p>
+                <div className={useShapedTiles ? 'grid w-full grid-cols-4 place-items-center gap-y-9 sm:grid-cols-6 xl:grid-cols-4' : 'flex flex-wrap items-center gap-4'}>
+                    {jigsawTray.map((tileId, i) => (
+                        <div
+                            key={tileId}
+                            role="button"
+                            tabIndex={isGameActive ? 0 : -1}
+                            aria-pressed={tileId === selectedTile}
+                            aria-label={`Loose piece ${i + 1} of ${jigsawTray.length}`}
+                            {...(useShapedTiles ? grabAreaProps(tileId) : {})}
+                            onKeyDown={onActivate(() => handleTileTap(tileId))}
+                            className={`relative flex items-center justify-center ${useShapedTiles ? `h-14 w-14 ${GRAB_CLASSES} ${isGameActive ? 'cursor-grab' : ''}` : 'h-20 w-20 overflow-hidden'}`}
+                        >
                             {renderTile(tileId, 'tray')}
                         </div>
                     ))}
                 </div>
-            </div>
+            </section>
         </div>
 
         {dragState && createPortal(
             <div ref={overlayRef} style={{ position: 'fixed', left: 0, top: 0, width: dragState.size, height: dragState.size, zIndex: 9999, pointerEvents: 'none', transform: `translate(${dragState.x - dragState.size / 2}px, ${dragState.y - dragState.size / 2}px)` }}>
-                <div className={`${useShapedTiles ? 'absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[200%] h-[200%]' : 'w-full h-full shadow-2xl'}`}>
+                <div className={`${useShapedTiles ? 'absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[200%] h-[200%]' : 'w-full h-full shadow-xl'}`}>
                     <TileContent tileId={dragState.tileId} gridSize={gridSize} imageUrl={imageUrl} isShaped={useShapedTiles} scope="drag" />
                 </div>
             </div>,

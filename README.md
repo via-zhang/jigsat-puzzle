@@ -5,11 +5,11 @@ jigSAT Puzzle is an interactive, educational web game where you piece together s
 ## How to Play
 
 1.  **Choose a Mode:**
-    *   **Randomize:** The game selects a famous location (e.g., Grand Canyon, Machu Picchu, Mount Everest) and finds a clear satellite image.
-    *   **Choose Location:** Click anywhere on the global map and choose a specific date to generate a puzzle for that exact location.
+    *   **Random place:** The game selects a famous location (e.g., Grand Canyon, Machu Picchu, Mount Everest) and finds a clear satellite image.
+    *   **Choose a place:** Click the world map (or enter coordinates) and choose a specific date to generate a puzzle for that exact location.
 2.  **The Game Type:**
     *   **Rotate:** On a grid of randomly-rotated tiles (2x2, 3x3, or 4x4), click to rotate each tile until the image aligns.
-    *   **Jigsaw:** Drag and drop tiles from a tray onto the grid. In 4x4 and 5x5 mode, tiles have jigsaw shapes; in the other modes, the tiles are square. On phones and tablets you can also tap a tile and then tap a slot to place it.
+    *   **Jigsaw:** Drag and drop tiles from a tray onto the grid. In 4x4 and 5x5 mode, tiles have jigsaw shapes; in the other modes, the tiles are square. On phones and tablets you can also tap a tile and then tap a slot to place it. On a keyboard, use Tab and Enter to pick up and place, and Delete to put a piece back.
 3.  **Analysis Tools:**
     *   While solving (or after winning), toggle between different spectral views (True Color, Vegetation, Water, Urban) to see the landscape through different "lenses."
 
@@ -48,10 +48,20 @@ How they are calculated (`services/spectralIndices.ts`):
 *   **Coloring:** the browser converts each value back to −1…1 and colors it with the mode's color ramp; values beyond the ends of the ramp are clamped. The on-screen legend uses exactly the same color stops.
 *   **Masks:** the Scene Classification Layer (SCL) is used to show clouds, cloud shadows and cirrus in gray, and (for NDVI and NDBI, where the index is not meaningful over water) water in flat blue.
 
+### 4. The Map Sheet
+The puzzle is laid out like a printed map:
+
+*   **Coordinates and scale bar:** both are computed from the image's real bounding box (`services/graticule.ts`).
+*   **Accent color:** sampled from the current true-color image, then darkened or lightened until it has at least 4.5:1 contrast with the background (`services/placeAccent.ts`).
+
+### 5. Security
+Production builds include a Content Security Policy (`vite.config.ts`) that allows only the site's own files, Microsoft Planetary Computer and OpenStreetMap tiles. If you add another outside service, add it to the policy too.
+
 ## Technologies Used
 
 *   **Frontend:** React 19, TypeScript
-*   **Styling:** Tailwind CSS
+*   **Styling:** Tailwind CSS, compiled at build time
+*   **Type:** Archivo, self-hosted through Fontsource
 *   **Mapping:** Leaflet
 *   **Icons:** Lucide React
 *   **API:** Microsoft Planetary Computer STAC & Data APIs
@@ -70,6 +80,8 @@ Requires Node.js 22 (see `.nvmrc`).
     npm run dev
     ```
 4.  Open `http://localhost:3000` in your browser.
+
+The dev server only accepts connections from your own computer. To test on a phone, run `npm run dev -- --host` on a network you trust.
 
 Other scripts: `npm run typecheck` (TypeScript check), `npm test` (unit tests) and `npm run build` (production build into `dist/`).
 

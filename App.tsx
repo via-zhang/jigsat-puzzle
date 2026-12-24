@@ -1,214 +1,321 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { PuzzleBoard } from './components/PuzzleBoard';
-import { MapPicker } from './components/MapPicker';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Moon, Sun } from 'lucide-react';
 import { CalendarPicker } from './components/CalendarPicker';
 import { IndexLegend } from './components/IndexLegend';
-import { getBoundingBox, generateMosaic, renderLayer, getMonthlyAvailability, findRandomGoodDate } from './services/sentinelService';
+import { CoordinateForm, MapPicker } from './components/MapPicker';
+import { Logo } from './components/Logo';
+import { MapSheet, ScaleBar } from './components/MapSheet';
+import { PuzzleBoard } from './components/PuzzleBoard';
+import { Segmented } from './components/Segmented';
+import { ViewPicker } from './components/ViewPicker';
+import { WinDialog } from './components/WinDialog';
 import { PRESET_LOCATIONS, VISUALIZATION_MODES, VisMode } from './constants';
-import { GeoLocation, MosaicData } from './types';
-import { MapPin, Globe, Loader2, RotateCcw, CheckCircle2, Layers, Info, Clock, X, Eye, ChevronDown, ChevronUp, Moon, Sun, Grip, Puzzle, RotateCw, HelpCircle } from 'lucide-react';
-
-// --- Enums & Constants ---
-
-enum GameMode {
-  RANDOM = 'RANDOM',
-  CHOOSE = 'CHOOSE'
-}
-
-export enum PuzzleType {
-  ROTATE = 'ROTATE',
-  JIGSAW = 'JIGSAW'
-}
-
-type Difficulty = 2 | 3 | 4 | 5;
+import { formatCoordinates } from './services/graticule';
+import { accentForTheme, PlaceHue, samplePlaceHue, Theme } from './services/placeAccent';
+import { findRandomGoodDate, generateMosaic, getBoundingBox, getMonthlyAvailability, renderLayer } from './services/sentinelService';
+import { Difficulty, GameMode, GeoLocation, MosaicData, PuzzleType } from './types';
 
 // Fixed radius in km for the puzzle area.
 // 25km radius = 50km x 50km box.
 const FIXED_RADIUS_KM = 25;
+const MAX_RANDOM_ATTEMPTS = 4;
+/** Used when the search for a recent clear date finds nothing. */
+const FALLBACK_DATE = '2023-06-01';
+const THEME_KEY = 'theme';
+
+type Outcome = 'playing' | 'solved' | 'revealed';
+
+const GAME_MODES = [
+  { value: GameMode.RANDOM, label: 'Random place' },
+  { value: GameMode.CHOOSE, label: 'Choose a place' },
+];
+const PUZZLE_TYPES = [
+  { value: PuzzleType.JIGSAW, label: 'Jigsaw' },
+  { value: PuzzleType.ROTATE, label: 'Rotate' },
+];
+const GRID_SIZES = ([2, 3, 4, 5] as const).map((n) => ({ value: n as Difficulty, label: `${n}×${n}` }));
+
+const HOW_TO_PLAY: Record<PuzzleType, string[]> = {
+  [PuzzleType.ROTATE]: ['Every tile is in the right place, but some are turned.', 'Select a tile to turn it 90 degrees until the land lines up.'],
+  [PuzzleType.JIGSAW]: [
+    'Drag loose pieces onto the map, or tap a piece and then a square.',
+    'Drop a piece on another to swap them. Drag it off the map to put it back.',
+    'On a keyboard, use Tab and Enter to pick up and place, and Delete to put back.',
+  ],
+};
+
+// Storage can be blocked by browser privacy settings; the theme then just isn't remembered.
+const readTheme = (): Theme => {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === 'dark' || saved === 'light') return saved;
+  } catch { /* fall through to the system setting */ }
+  return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+};
+
+const saveTheme = (theme: Theme) => {
+  try {
+    localStorage.setItem(THEME_KEY, theme);
+  } catch { /* not remembered */ }
+};
+
+const isCoverageError = (e: unknown) => e instanceof Error && e.message === 'INSUFFICIENT_COVERAGE';
+
+const shuffled = <T,>(items: T[]): T[] => {
+  const result = [...items];
+  for (let i = result.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+  return result;
+};
 
 const App: React.FC = () => {
   // --- State: App Mode & Data ---
   const [mode, setMode] = useState<GameMode>(GameMode.RANDOM);
-  const [currentImage, setCurrentImage] = useState<string | null>(null);
+  const [location, setLocation] = useState<GeoLocation | null>(null);
   const [mosaicData, setMosaicData] = useState<MosaicData | null>(null);
-  const [currentTimeRange, setCurrentTimeRange] = useState<string>("");
-  const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [currentImage, setCurrentImage] = useState<string | null>(null);
+  const [visMode, setVisMode] = useState<VisMode>('VISUAL');
+  const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [isInstructionsOpen, setIsInstructionsOpen] = useState(true);
-  const [isHintOpen, setIsHintOpen] = useState(false);
-  
-  // --- State: Game Settings ---
+
+  // --- State: Game ---
   const [difficulty, setDifficulty] = useState<Difficulty>(4);
   const [puzzleType, setPuzzleType] = useState<PuzzleType>(PuzzleType.JIGSAW);
-
-  // --- State: Rotate Game ---
   const [tileRotations, setTileRotations] = useState<number[]>([]);
-  
-  // --- State: Jigsaw Game ---
   const [jigsawBoard, setJigsawBoard] = useState<(number | null)[]>([]);
   const [jigsawTray, setJigsawTray] = useState<number[]>([]);
-
-  // --- State: Gameplay Status ---
-  const [isGameComplete, setIsGameComplete] = useState<boolean>(false);
-  const [showWinModal, setShowWinModal] = useState<boolean>(false);
-  
-  // --- State: Location Selection ---
-  const [selectedLocation, setSelectedLocation] = useState<GeoLocation | null>(null);
-  const [locationName, setLocationName] = useState<string>("Unknown Location");
-  const [visMode, setVisMode] = useState<VisMode>('VISUAL');
+  const [outcome, setOutcome] = useState<Outcome>('playing');
+  const [showWinDialog, setShowWinDialog] = useState(false);
 
   // --- State: Calendar ---
-  const [calYear, setCalYear] = useState(new Date().getFullYear());
-  const [calMonth, setCalMonth] = useState(new Date().getMonth() + 1);
+  const [calYear, setCalYear] = useState(() => new Date().getFullYear());
+  const [calMonth, setCalMonth] = useState(() => new Date().getMonth() + 1);
   const [availableDates, setAvailableDates] = useState<string[]>([]);
   const [isCalLoading, setIsCalLoading] = useState(false);
 
-  // --- Refs ---
-  const activeOperationRef = useRef<number>(0);
+  // --- State: Appearance ---
+  const [theme, setTheme] = useState<Theme>(readTheme);
+  const [placeHue, setPlaceHue] = useState<PlaceHue | null>(null);
 
-  // --- Theme Management ---
-  const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
-    if (typeof window !== 'undefined') {
-        const savedTheme = localStorage.getItem('theme');
-        return savedTheme ? savedTheme === 'dark' : true;
-    }
-    return true;
-  });
+  /** Number of the newest load. Older loads compare against it and discard their results. */
+  const requestRef = useRef(0);
+  const winTimerRef = useRef<number | undefined>(undefined);
+  /** Which mosaic/mode the current image was rendered from, to avoid rendering twice. */
+  const renderedForRef = useRef<{ data: MosaicData; mode: VisMode } | null>(null);
+
+  const bbox = useMemo(
+    () => (location ? getBoundingBox(location.lat, location.lng, FIXED_RADIUS_KM) : null),
+    [location]
+  );
+  const coordinates = location ? formatCoordinates(location.lat, location.lng) : '';
+  const placeName = location ? location.name ?? coordinates : '';
+
+  // --- Appearance ---
 
   useEffect(() => {
-    if (isDarkMode) {
-      document.documentElement.classList.add('dark');
-      localStorage.setItem('theme', 'dark');
-    } else {
-      document.documentElement.classList.remove('dark');
-      localStorage.setItem('theme', 'light');
-    }
-  }, [isDarkMode]);
+    const root = document.documentElement;
+    root.classList.toggle('dark', theme === 'dark');
+    if (placeHue) root.style.setProperty('--accent', accentForTheme(placeHue, theme).join(' '));
+    else root.style.removeProperty('--accent');
+  }, [theme, placeHue]);
 
-  // --- Game Initialization Logic ---
+  const toggleTheme = () => {
+    const next = theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    saveTheme(next);
+  };
 
-  const initializeGame = (gridSize: number = difficulty, type: PuzzleType = puzzleType) => {
-    setIsGameComplete(false);
-    setShowWinModal(false);
+  // --- Game ---
 
+  const resetGame = (gridSize: number = difficulty, type: PuzzleType = puzzleType) => {
+    window.clearTimeout(winTimerRef.current);
+    setOutcome('playing');
+    setShowWinDialog(false);
+
+    const total = gridSize * gridSize;
     if (type === PuzzleType.ROTATE) {
-        const newRotations = Array(gridSize * gridSize).fill(0).map(() => Math.floor(Math.random() * 4));
-        if (newRotations.every(r => r % 4 === 0)) newRotations[0] = 1; 
-        setTileRotations(newRotations);
+      const rotations = Array.from({ length: total }, () => Math.floor(Math.random() * 4));
+      if (!rotations.some((r) => r > 0)) rotations[0] = 1;
+      setTileRotations(rotations);
     } else {
-        const totalTiles = gridSize * gridSize;
-        setJigsawBoard(Array(totalTiles).fill(null));
-        const tiles = Array.from({ length: totalTiles }, (_, i) => i);
-        
-        for (let i = tiles.length - 1; i > 0; i--) {
-            const j = Math.floor(Math.random() * (i + 1));
-            [tiles[i], tiles[j]] = [tiles[j], tiles[i]];
-        }
-        setJigsawTray(tiles);
+      setJigsawBoard(Array(total).fill(null));
+      setJigsawTray(shuffled(Array.from({ length: total }, (_, i) => i)));
     }
   };
 
-  const handleDifficultyChange = (newDifficulty: Difficulty) => {
-    if (newDifficulty === difficulty) return;
-    setDifficulty(newDifficulty);
-    if (currentImage) initializeGame(newDifficulty, puzzleType);
+  const handleDifficultyChange = (next: Difficulty) => {
+    if (next === difficulty) return;
+    setDifficulty(next);
+    resetGame(next, puzzleType);
   };
 
-  const handlePuzzleTypeChange = (newType: PuzzleType) => {
-    if (newType === puzzleType) return;
-    setPuzzleType(newType);
-    if (currentImage) initializeGame(difficulty, newType);
+  const handlePuzzleTypeChange = (next: PuzzleType) => {
+    if (next === puzzleType) return;
+    setPuzzleType(next);
+    resetGame(difficulty, next);
+  };
+
+  const handleSolved = () => {
+    setOutcome('solved');
+    // Leave a moment to see the finished map before the dialog covers it.
+    winTimerRef.current = window.setTimeout(() => setShowWinDialog(true), 700);
   };
 
   const handleRotationChange = (index: number) => {
-    if (isGameComplete) return;
-
-    setTileRotations(prev => {
-        const next = [...prev];
-        next[index] = next[index] + 1;
-        if (next.every(r => r % 4 === 0)) {
-            handleWin();
-        }
-        return next;
-    });
+    if (outcome !== 'playing') return;
+    const next = tileRotations.map((r, i) => (i === index ? r + 1 : r));
+    setTileRotations(next);
+    if (next.every((r) => r % 4 === 0)) handleSolved();
   };
 
-  const handleJigsawDrop = (tileId: number, targetSlotIndex: number) => {
-    if (isGameComplete) return;
+  const handleJigsawDrop = (tileId: number, targetSlot: number) => {
+    if (outcome !== 'playing') return;
+    const tray = jigsawTray.filter((id) => id !== tileId);
+    const board = [...jigsawBoard];
+    const previousSlot = board.indexOf(tileId);
+    if (previousSlot !== -1) board[previousSlot] = null;
 
-    const newTray = jigsawTray.filter(id => id !== tileId);
-    const newBoard = [...jigsawBoard];
-    
-    const prevSlotIndex = newBoard.findIndex(id => id === tileId);
-    if (prevSlotIndex !== -1) {
-        newBoard[prevSlotIndex] = null;
+    // The piece already there swaps places with the new one.
+    const displaced = board[targetSlot];
+    if (displaced !== null) {
+      if (previousSlot !== -1) board[previousSlot] = displaced;
+      else tray.push(displaced);
     }
 
-    const existingTileInTarget = newBoard[targetSlotIndex];
-    if (existingTileInTarget !== null) {
-        if (prevSlotIndex !== -1) {
-            newBoard[prevSlotIndex] = existingTileInTarget;
-        } else {
-            newTray.push(existingTileInTarget);
-        }
-    }
-
-    newBoard[targetSlotIndex] = tileId;
-    setJigsawTray(newTray);
-    setJigsawBoard(newBoard);
-
-    const isWin = newBoard.every((val, index) => val === index);
-    if (isWin) {
-        handleWin();
-    }
+    board[targetSlot] = tileId;
+    setJigsawTray(tray);
+    setJigsawBoard(board);
+    if (board.every((id, slot) => id === slot)) handleSolved();
   };
 
   const handleMoveToTray = (tileId: number) => {
-     if (isGameComplete) return;
-     if (jigsawTray.includes(tileId)) return;
-     const newBoard = jigsawBoard.map(t => t === tileId ? null : t);
-     const newTray = [...jigsawTray, tileId];
-     setJigsawBoard(newBoard);
-     setJigsawTray(newTray);
-  };
-
-  const handleWin = () => {
-    setIsGameComplete(true);
-    setTimeout(() => setShowWinModal(true), 500);
+    if (outcome !== 'playing' || jigsawTray.includes(tileId)) return;
+    setJigsawBoard(jigsawBoard.map((id) => (id === tileId ? null : id)));
+    setJigsawTray([...jigsawTray, tileId]);
   };
 
   const handleShowAnswer = () => {
-    if (isGameComplete || !currentImage) return;
-
+    if (outcome !== 'playing') return;
     if (puzzleType === PuzzleType.ROTATE) {
-        setTileRotations(prev => prev.map(r => {
-            const remainder = r % 4;
-            return remainder === 0 ? r : r + (4 - remainder);
-        }));
+      setTileRotations(tileRotations.map((r) => Math.ceil(r / 4) * 4));
     } else {
-        const solvedBoard = Array.from({ length: difficulty * difficulty }, (_, i) => i);
-        setJigsawBoard(solvedBoard);
-        setJigsawTray([]);
+      setJigsawBoard(Array.from({ length: difficulty * difficulty }, (_, i) => i));
+      setJigsawTray([]);
     }
-
-    handleWin();
+    setOutcome('revealed');
   };
 
-  useEffect(() => {
-    if (mode === GameMode.RANDOM && !currentImage) {
-      startRandomGame();
+  // --- Loading ---
+
+  /** Clears the current puzzle and makes any load still in progress obsolete. */
+  const clearPuzzle = (): number => {
+    requestRef.current += 1;
+    setIsLoading(false);
+    setError(null);
+    setCurrentImage(null);
+    setMosaicData(null);
+    resetGame();
+    return requestRef.current;
+  };
+
+  const loadPuzzle = async (box: number[], date: string, request: number) => {
+    const data = await generateMosaic(box, date);
+    if (request !== requestRef.current) return;
+    const url = await renderLayer(data, visMode);
+    if (request !== requestRef.current) {
+      URL.revokeObjectURL(url);
+      return;
     }
-  }, [mode]);
+    renderedForRef.current = { data, mode: visMode };
+    setPlaceHue(samplePlaceHue(data.visualCanvas));
+    setMosaicData(data);
+    setCurrentImage(url);
+  };
+
+  const startRandomGame = async () => {
+    const request = clearPuzzle();
+    setIsLoading(true);
+    const candidates = shuffled(PRESET_LOCATIONS.filter((p) => p.name !== location?.name));
+    try {
+      for (const candidate of candidates.slice(0, MAX_RANDOM_ATTEMPTS)) {
+        setLocation(candidate);
+        const box = getBoundingBox(candidate.lat, candidate.lng, FIXED_RADIUS_KM);
+        const date = (await findRandomGoodDate(box)) ?? FALLBACK_DATE;
+        if (request !== requestRef.current) return;
+        try {
+          await loadPuzzle(box, date, request);
+          return;
+        } catch (e) {
+          if (request !== requestRef.current) return;
+          if (!isCoverageError(e)) throw e;
+        }
+      }
+      setError('No clear image turned up after several tries. Try another random place.');
+    } catch (e) {
+      console.error('Failed to load a random puzzle', e);
+      if (request === requestRef.current) setError("The satellite image didn't load. Check your connection, then try again.");
+    } finally {
+      if (request === requestRef.current) setIsLoading(false);
+    }
+  };
+
+  const handleDateSelect = async (date: string) => {
+    if (!bbox) return;
+    const request = clearPuzzle();
+    setIsLoading(true);
+    try {
+      await loadPuzzle(bbox, date, request);
+    } catch (e) {
+      console.error('Failed to load the chosen puzzle', e);
+      if (request !== requestRef.current) return;
+      setError(isCoverageError(e)
+        ? "That day's image covers only part of this area. Pick another date."
+        : "The satellite image didn't load. Check your connection, or pick another date.");
+    } finally {
+      if (request === requestRef.current) setIsLoading(false);
+    }
+  };
+
+  const handleLocationSelect = (lat: number, lng: number) => {
+    clearPuzzle();
+    setLocation({ lat, lng });
+  };
+
+  const handleModeChange = (next: GameMode) => {
+    if (next === mode) return;
+    setMode(next);
+    if (next === GameMode.RANDOM) startRandomGame();
+    else clearPuzzle();
+  };
+
+  const handleNext = () => {
+    if (mode === GameMode.RANDOM) startRandomGame();
+    else clearPuzzle();
+  };
+
+  // First puzzle.
+  useEffect(() => {
+    startRandomGame();
+    return () => { requestRef.current += 1; };
+  }, []);
+
+  const isPicking = mode === GameMode.CHOOSE && !currentImage && !isLoading;
 
   useEffect(() => {
-    if (mode === GameMode.CHOOSE && selectedLocation) {
-        fetchAvailability();
-    }
-  }, [mode, selectedLocation, calYear, calMonth]);
+    if (!isPicking || !bbox) return;
+    let cancelled = false;
+    setIsCalLoading(true);
+    getMonthlyAvailability(bbox, calYear, calMonth).then((dates) => {
+      if (cancelled) return;
+      setAvailableDates(dates);
+      setIsCalLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [isPicking, bbox, calYear, calMonth]);
 
-  // Which mosaic/mode the current image was rendered from, to avoid rendering twice.
-  const renderedForRef = useRef<{ data: MosaicData; mode: VisMode } | null>(null);
-
+  // Re-render the image when the player switches view.
   useEffect(() => {
     if (!mosaicData) return;
     const rendered = renderedForRef.current;
@@ -224,361 +331,161 @@ const App: React.FC = () => {
 
   // Release the previous image's blob URL once it is no longer displayed.
   useEffect(() => {
-    if (!currentImage?.startsWith('blob:')) return;
+    if (!currentImage) return;
     return () => URL.revokeObjectURL(currentImage);
   }, [currentImage]);
 
-  const fetchAvailability = async () => {
-     if (!selectedLocation) return;
-     setIsCalLoading(true);
-     try {
-         const bbox = getBoundingBox(selectedLocation.lat, selectedLocation.lng, FIXED_RADIUS_KM);
-         const dates = await getMonthlyAvailability(bbox, calYear, calMonth);
-         setAvailableDates(dates);
-     } catch (e) {
-         console.error(e);
-     } finally {
-         setIsCalLoading(false);
-     }
-  };
+  // --- View ---
 
-  const startRandomGame = async (retryCount = 0, existingId?: number) => {
-    let currentId = existingId;
-    if (retryCount === 0) {
-        currentId = Date.now() + Math.random();
-        activeOperationRef.current = currentId;
-    } else {
-        if (currentId !== activeOperationRef.current) return;
-    }
+  const nextLabel = mode === GameMode.RANDOM ? 'New random place' : 'Choose another place or date';
 
-    if (retryCount > 3) {
-        if (activeOperationRef.current === currentId) {
-            setError("Could not find a location with good data after multiple attempts. Please try again.");
-            setIsLoading(false);
-        }
-        return;
-    }
-
-    if (retryCount === 0) {
-        setIsLoading(true);
-        initializeGame(difficulty, puzzleType); 
-        setError(null);
-        setCurrentImage(null);
-        setMosaicData(null);
-        setCurrentTimeRange("");
-    }
-
-    try {
-      const randomLoc = PRESET_LOCATIONS[Math.floor(Math.random() * PRESET_LOCATIONS.length)];
-      const bbox = getBoundingBox(randomLoc.lat, randomLoc.lng, FIXED_RADIUS_KM);
-      let date = await findRandomGoodDate(bbox);
-      if (activeOperationRef.current !== currentId) return;
-      if (!date) date = "2023-06-01";
-      if (retryCount === 0) {
-        setLocationName(randomLoc.name || "Random Location");
-        setSelectedLocation(randomLoc);
-      }
-      await loadPuzzle(bbox, date);
-      if (activeOperationRef.current !== currentId) return;
-    } catch (err: any) {
-      if (activeOperationRef.current !== currentId) return;
-      if (err.message === 'INSUFFICIENT_COVERAGE') {
-          setTimeout(() => startRandomGame(retryCount + 1, currentId), 500);
-          return;
-      }
-      setError("Failed to load a random puzzle. Please try again.");
-    } finally {
-       if (activeOperationRef.current === currentId && !error && retryCount === 0) {
-          setIsLoading(false);
-       }
-    }
-  };
-
-  const loadPuzzle = async (bbox: number[], date: string) => {
-    try {
-        const data = await generateMosaic(bbox, date, visMode);
-        const url = await renderLayer(data, visMode);
-        renderedForRef.current = { data, mode: visMode };
-        setMosaicData(data);
-        setCurrentTimeRange(data.dateString);
-        setCurrentImage(url);
-    } catch (e: any) {
-        throw new Error(e.message || "Failed to generate mosaic");
-    }
-  };
-
-  const handleDateSelect = async (date: string) => {
-    if (!selectedLocation) return;
-    const currentId = Date.now() + Math.random();
-    activeOperationRef.current = currentId;
-    setIsLoading(true);
-    setError(null);
-    initializeGame(difficulty, puzzleType);
-    try {
-      const bbox = getBoundingBox(selectedLocation.lat, selectedLocation.lng, FIXED_RADIUS_KM);
-      await loadPuzzle(bbox, date);
-    } catch (err: any) {
-      if (activeOperationRef.current !== currentId) return;
-      setError(err.message === 'INSUFFICIENT_COVERAGE' ? "Insufficient imagery coverage." : "Failed to load mosaic.");
-    } finally {
-      if (activeOperationRef.current === currentId) setIsLoading(false);
-    }
-  };
-
-  const handleLocationSelect = (lat: number, lng: number) => {
-    activeOperationRef.current = Date.now();
-    setSelectedLocation({ lat, lng });
-    setLocationName(`Lat: ${lat.toFixed(2)}, Lng: ${lng.toFixed(2)}`);
-    setError(null); 
-    setCurrentImage(null);
-    setMosaicData(null);
-    setIsGameComplete(false);
-    setShowWinModal(false);
-  };
-
-  const handlePlayAgain = () => {
-    setShowWinModal(false);
-    if (mode === GameMode.RANDOM) {
-      startRandomGame(0);
-    } else {
-      setCurrentImage(null);
-      setMosaicData(null);
-      setError(null);
-      initializeGame(difficulty, puzzleType);
-    }
-  };
-
-  // Collapsible reference image, available in both Rotate and Jigsaw modes.
-  const referencePanel = currentImage ? (
-    <div className="bg-blue-50 dark:bg-blue-900/20 rounded-lg border border-blue-100 dark:border-blue-900 overflow-hidden">
-        <button onClick={() => setIsHintOpen(!isHintOpen)} className="w-full p-4 flex justify-between items-center text-blue-900 dark:text-blue-200 hover:bg-blue-100/50 dark:hover:bg-blue-900/50 transition-colors">
-          <h3 className="font-semibold flex items-center gap-2"><HelpCircle className="w-4 h-4" /> Reference Image</h3>
-          {isHintOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-        </button>
-        {isHintOpen && (
-          <div className="p-4 pt-0 animate-in slide-in-from-top-2 duration-200">
-            <div className="relative aspect-square w-full rounded-md overflow-hidden border border-slate-300 dark:border-slate-700">
-              <img src={currentImage} alt="Puzzle Hint" className="w-full h-full object-cover" />
-            </div>
-          </div>
-        )}
-    </div>
-  ) : null;
+  const heading = isPicking
+    ? { title: 'Choose a place', details: [location ? `Selected: ${placeName}` : 'Click the map, or enter coordinates.'] }
+    : { title: placeName, details: [location?.name && coordinates, mosaicData?.dateString].filter(Boolean) };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-sans transition-colors duration-200">
-      <header className="bg-slate-900 dark:bg-black text-white p-4 shadow-md md:sticky md:top-0 z-50">
-        <div className="max-w-6xl mx-auto flex flex-col md:flex-row justify-between items-center gap-4">
-          <div className="flex items-center gap-2">
-            <Globe className="w-8 h-8 text-blue-400" />
-            <div>
-              <h1 className="text-2xl font-bold tracking-tight">jigSAT Puzzle</h1>
-              <p className="text-xs text-slate-400">Explore the world by solving satellite puzzles</p>
-            </div>
-          </div>
-          <div className="flex items-center gap-4">
-            <div className="flex bg-slate-800 dark:bg-slate-900 rounded-lg p-1">
-                <button
-                onClick={() => {
-                    activeOperationRef.current = Date.now();
-                    setMode(GameMode.RANDOM);
-                    setCurrentImage(null);
-                    setMosaicData(null);
-                    initializeGame(difficulty, puzzleType);
-                }}
-                className={`px-4 py-2 rounded-md text-sm font-medium transition-all ${
-                    mode === GameMode.RANDOM ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-400 hover:text-white'
-                }`}
-                >
-                Randomize
-                </button>
-                <button
-                onClick={() => {
-                    activeOperationRef.current = Date.now();
-                    setMode(GameMode.CHOOSE);
-                    setCurrentImage(null);
-                    setMosaicData(null);
-                    initializeGame(difficulty, puzzleType);
-                }}
-                className={`px-4 py-2 rounded-md text-sm font-medium transition-all ${
-                    mode === GameMode.CHOOSE ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-400 hover:text-white'
-                }`}
-                >
-                Choose Location
-                </button>
-            </div>
-            <button
-              onClick={() => setIsDarkMode(!isDarkMode)}
-              className="p-2 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-400 hover:bg-slate-300 dark:hover:text-white transition-colors"
-            >
-              {isDarkMode ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
-            </button>
-          </div>
+    <div className="mx-auto min-h-screen max-w-[1320px] overflow-x-clip px-4 pb-12 sm:px-6">
+      <header className="flex flex-wrap items-center gap-x-6 gap-y-3 border-b border-ink py-3">
+        <h1 className="lettering mr-auto flex items-center gap-2.5 text-3xl">
+          <Logo theme={theme} className="h-11 w-11" />
+          jigSAT Puzzle
+        </h1>
+        <div className="order-last w-full sm:order-none sm:w-auto">
+          <Segmented label="Where to play" hideLabel options={GAME_MODES} value={mode} onChange={handleModeChange} />
         </div>
+        <button
+          type="button"
+          onClick={toggleTheme}
+          aria-label={theme === 'dark' ? 'Use light theme' : 'Use dark theme'}
+          className="flex h-11 w-11 items-center justify-center hover:bg-well"
+        >
+          {theme === 'dark' ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
+        </button>
       </header>
 
-      <main className="max-w-6xl mx-auto p-4 md:p-8">
-        {showWinModal && currentImage && (
-          <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 backdrop-blur-sm animate-in fade-in duration-300 p-4">
-            <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl max-w-lg w-full text-center overflow-hidden flex flex-col max-h-[90vh] relative border border-slate-200 dark:border-slate-800">
-              <button onClick={() => setShowWinModal(false)} className="absolute top-4 right-4 p-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-full transition-colors text-slate-600 dark:text-slate-400">
-                <X className="w-5 h-5" />
-              </button>
-              <div className="p-6 overflow-y-auto">
-                <CheckCircle2 className="w-16 h-16 text-green-500 mx-auto mb-4" />
-                <h2 className="text-3xl font-bold text-slate-800 dark:text-slate-100 mb-2">Congratulations!</h2>
-                <p className="text-slate-600 dark:text-slate-400 mb-6">You've successfully reconstructed the satellite imagery for {locationName}.</p>
-                <div className="relative aspect-square w-full max-w-[400px] mx-auto mb-6 rounded-lg overflow-hidden shadow-md border-2 border-slate-200 dark:border-slate-700">
-                  <img src={currentImage} alt="Completed Map" className="w-full h-full object-cover" />
-                </div>
-                <button onClick={handlePlayAgain} className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-6 rounded-lg transition-colors flex items-center justify-center gap-2">
-                  <RotateCcw className="w-5 h-5" />
-                  {mode === GameMode.RANDOM ? 'Next Random Location' : 'Choose New Location'}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-          <div className="lg:col-span-1 space-y-6">
-            {/* In Choose Location mode the map makes the sidebar tall, so the reference
-                image goes first to stay visible next to the puzzle. */}
-            {mode === GameMode.CHOOSE && referencePanel}
-
-            <div className="bg-white dark:bg-slate-900 rounded-xl shadow-sm border border-slate-200 dark:border-slate-800 p-6 transition-colors">
-              <h2 className="text-xl font-bold mb-4 flex items-center gap-2 text-slate-900 dark:text-white">
-                <MapPin className="w-5 h-5 text-blue-500" /> Create Puzzle
-              </h2>
-              <div className="space-y-4">
-                <div className="p-3 bg-slate-100 dark:bg-slate-800 rounded-lg">
-                  <p className="text-sm text-slate-500 dark:text-slate-400 uppercase tracking-wider font-semibold">Target</p>
-                  <p className="font-medium text-slate-800 dark:text-slate-200">{locationName}</p>
-                  {currentTimeRange && <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-1"><Clock className="w-3 h-3" /> {currentTimeRange}</p>}
-                </div>
-
-                <div className="space-y-4 pt-2">
-                    <div className="space-y-2">
-                        <label className="text-sm font-medium text-slate-700 dark:text-slate-300 flex items-center gap-2"><Puzzle className="w-4 h-4" /> Game Mode</label>
-                        <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-lg">
-                            <button onClick={() => handlePuzzleTypeChange(PuzzleType.ROTATE)} disabled={isLoading} className={`flex-1 py-2 text-xs font-semibold rounded-md transition-all flex items-center justify-center gap-2 ${puzzleType === PuzzleType.ROTATE ? 'bg-white dark:bg-slate-600 text-blue-600 dark:text-white shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'}`}><RotateCw className="w-3 h-3" /> Rotate</button>
-                            <button onClick={() => handlePuzzleTypeChange(PuzzleType.JIGSAW)} disabled={isLoading} className={`flex-1 py-2 text-xs font-semibold rounded-md transition-all flex items-center justify-center gap-2 ${puzzleType === PuzzleType.JIGSAW ? 'bg-white dark:bg-slate-600 text-blue-600 dark:text-white shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'}`}><Grip className="w-3 h-3" /> Jigsaw</button>
-                        </div>
-                    </div>
-
-                    <div className="space-y-2">
-                        <label className="text-sm font-medium text-slate-700 dark:text-slate-300 flex items-center gap-2"><Grip className="w-4 h-4" /> Grid Size</label>
-                        <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-lg">
-                            {[2, 3, 4, 5].map((level) => (
-                                <button key={level} onClick={() => handleDifficultyChange(level as Difficulty)} disabled={isLoading} className={`flex-1 py-2 text-xs font-semibold rounded-md transition-all ${difficulty === level ? 'bg-white dark:bg-slate-600 text-blue-600 dark:text-white shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'}`}>{level}x{level}</button>
-                            ))}
-                        </div>
-                    </div>
-                </div>
-
-                {mode === GameMode.CHOOSE && (
-                  <>
-                     <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                        <div className="h-[300px] w-full rounded-lg overflow-hidden border border-slate-300 dark:border-slate-700">
-                            <MapPicker onLocationSelect={handleLocationSelect} />
-                        </div>
-                    </div>
-                    <div className="space-y-2">
-                        <label className="text-sm font-medium text-slate-700 dark:text-slate-300 flex items-center gap-2">Select Date</label>
-                        {selectedLocation ? (
-                            <CalendarPicker year={calYear} month={calMonth} onMonthChange={(y, m) => { setCalYear(y); setCalMonth(m); }} availableDates={availableDates} isLoading={isCalLoading} onDateSelect={handleDateSelect} />
-                        ) : (
-                            <div className="bg-slate-50 dark:bg-slate-800 p-4 text-center text-sm text-slate-400 rounded-lg border border-slate-200 dark:border-slate-700">Select location first.</div>
-                        )}
-                    </div>
-                  </>
-                )}
-
-                {mode === GameMode.RANDOM && (
-                  <button onClick={() => startRandomGame(0)} disabled={isLoading} className="w-full bg-slate-800 dark:bg-slate-700 hover:bg-slate-900 dark:hover:bg-slate-600 text-white font-bold py-3 px-6 rounded-lg transition-colors flex items-center justify-center gap-2">
-                    {isLoading ? <Loader2 className="w-5 h-5 animate-spin" /> : <><RotateCcw className="w-5 h-5" /> New Random Location</>}
-                  </button>
-                )}
-                
-                {currentImage && !isGameComplete && !isLoading && (
-                    <button onClick={handleShowAnswer} className="w-full bg-amber-100 dark:bg-amber-900/30 hover:bg-amber-200 dark:hover:bg-amber-900/50 text-amber-900 dark:text-amber-100 font-bold py-3 px-6 rounded-lg transition-colors flex items-center justify-center gap-2 border border-amber-200 dark:border-amber-800">
-                        <Eye className="w-5 h-5" /> Show Answer
-                    </button>
-                )}
-              </div>
-            </div>
-
-            {error && (
-               <div className="bg-red-50 dark:bg-red-900/20 border-l-4 border-red-500 p-4 rounded-md">
-                 <p className="text-sm text-red-700 dark:text-red-300">{error}</p>
-               </div>
-            )}
-
-            {mode === GameMode.RANDOM && referencePanel}
-
-            <div className="bg-blue-50 dark:bg-blue-900/20 rounded-lg border border-blue-100 dark:border-blue-900 overflow-hidden">
-                <button onClick={() => setIsInstructionsOpen(!isInstructionsOpen)} className="w-full p-4 flex justify-between items-center text-blue-900 dark:text-blue-200 hover:bg-blue-100/50 dark:hover:bg-blue-900/50 transition-colors">
-                  <h3 className="font-semibold flex items-center gap-2"><Info className="w-4 h-4" /> How to Play</h3>
-                  {isInstructionsOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                </button>
-                {isInstructionsOpen && (
-                  <div className="p-4 pt-0 animate-in slide-in-from-top-2 duration-200">
-                    <ul className="text-sm text-blue-800 dark:text-blue-300 space-y-1 list-disc list-inside ml-2">
-                      {puzzleType === PuzzleType.ROTATE ? (
-                        <>
-                          <li>The image is split into rotated tiles.</li>
-                          <li>Click a tile to rotate it 90 degrees.</li>
-                          <li>Align all tiles correctly.</li>
-                        </>
-                      ) : (
-                        <>
-                          <li>Drag &amp; drop tiles from the tray to the grid.</li>
-                          <li>Or tap a tile, then tap a slot to place it.</li>
-                          <li>Arrange them to form the full image.</li>
-                          <li>You can swap tiles between slots.</li>
-                        </>
-                      )}
-                    </ul>
-                  </div>
-                )}
-            </div>
-          </div>
-
-          <div className="lg:col-span-2 flex flex-col items-center justify-start min-h-[500px]">
-            {isLoading ? (
-              <div className="flex flex-col items-center justify-center h-full w-full bg-slate-100 dark:bg-slate-900 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 p-12 text-center">
-                <Loader2 className="w-16 h-16 text-blue-500 animate-spin mb-4" />
-                <p className="text-slate-500 dark:text-slate-400 font-medium">Loading satellite puzzle...</p>
-              </div>
-            ) : currentImage ? (
-              <div className="space-y-4 w-full flex flex-col items-center">
-                 <div className="flex flex-col md:flex-row gap-6 w-full justify-center items-start">
-                    <div className="flex flex-row md:flex-col gap-2 justify-center md:justify-start shrink-0">
-                        {Object.values(VISUALIZATION_MODES).map((config) => (
-                        <button key={config.id} onClick={() => setVisMode(config.id)} title={config.description} className={`w-12 h-12 md:w-16 md:h-16 rounded-lg border-2 transition-all flex flex-col items-center justify-center gap-1 ${visMode === config.id ? 'bg-blue-100 dark:bg-blue-900/50 border-blue-500 text-blue-800 dark:text-blue-200 shadow-md transform scale-105' : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:border-blue-300 dark:hover:border-blue-700'}`}>
-                            <Layers className="w-5 h-5 md:w-6 md:h-6" />
-                            <span className="text-[10px] font-bold uppercase">{config.id === 'VISUAL' ? 'RGB' : config.id}</span>
-                        </button>
-                        ))}
-                    </div>
-                    <div className="flex flex-col items-center gap-4 w-full max-w-[500px]">
-                        <PuzzleBoard imageUrl={currentImage} gridSize={difficulty} isGameActive={!isGameComplete} mode={puzzleType} rotations={tileRotations} onRotationChange={handleRotationChange} jigsawBoard={jigsawBoard} jigsawTray={jigsawTray} onJigsawDrop={handleJigsawDrop} onJigsawToTray={handleMoveToTray} />
-                        {visMode !== 'VISUAL' && (
-                        <IndexLegend config={VISUALIZATION_MODES[visMode]} />
-                        )}
-                        <p className="text-xs text-slate-400 text-center">Source: Sentinel-2 Level-2A • {currentTimeRange}</p>
-                    </div>
-                 </div>
-              </div>
-            ) : (
-              <div className="flex flex-col items-center justify-center h-full w-full bg-slate-100 dark:bg-slate-900 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 p-12 text-center">
-                <Globe className="w-16 h-16 text-slate-300 dark:text-slate-700 mb-4" />
-                <p className="text-slate-500 dark:text-slate-400">Select a location to begin</p>
-              </div>
-            )}
+      <main className="grid gap-x-6 gap-y-5 pt-5 lg:grid-cols-[minmax(0,1fr)_248px] lg:grid-rows-[auto_1fr] lg:gap-y-0">
+        {/* Above the board on phones; above the settings in the right column on wide screens. */}
+        <div className="lg:col-start-2 lg:row-start-1 lg:border-l lg:border-ink lg:pb-5 lg:pl-6">
+          <h2 className="lettering text-3xl text-accent">{heading.title}</h2>
+          <div className="figures mt-1.5 flex flex-wrap gap-x-3 text-sm text-muted">
+            {heading.details.map((line) => <p key={line}>{line}</p>)}
           </div>
         </div>
+
+        <div className="min-w-0 lg:col-start-1 lg:row-span-2 lg:row-start-1">
+          {error && <p role="alert" className="mb-4 border-2 border-ink p-3 font-semibold">{error}</p>}
+
+          {isPicking ? (
+            <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_300px]">
+              <MapSheet>
+                <MapPicker selected={location} onLocationSelect={handleLocationSelect} />
+              </MapSheet>
+              <div className="space-y-6">
+                {location && (
+                  <section aria-label="Image date">
+                    <h3 className="lettering mb-2 text-2xl">Pick a date</h3>
+                    <CalendarPicker
+                      year={calYear}
+                      month={calMonth}
+                      onMonthChange={(y, m) => { setCalYear(y); setCalMonth(m); }}
+                      availableDates={availableDates}
+                      isLoading={isCalLoading}
+                      onDateSelect={handleDateSelect}
+                    />
+                  </section>
+                )}
+                <CoordinateForm onLocationSelect={handleLocationSelect} />
+              </div>
+            </div>
+          ) : currentImage ? (
+            <PuzzleBoard
+              imageUrl={currentImage}
+              gridSize={difficulty}
+              isGameActive={outcome === 'playing'}
+              mode={puzzleType}
+              rotations={tileRotations}
+              onRotationChange={handleRotationChange}
+              jigsawBoard={jigsawBoard}
+              jigsawTray={jigsawTray}
+              onJigsawDrop={handleJigsawDrop}
+              onJigsawToTray={handleMoveToTray}
+              renderFrame={(board) => (
+                <div className="flex flex-col gap-3 md:flex-row md:gap-4">
+                  <ViewPicker value={visMode} onChange={setVisMode} />
+                  <div className="board-width min-w-0 space-y-3">
+                    <MapSheet bbox={bbox}>{board}</MapSheet>
+                    <ScaleBar boardKm={FIXED_RADIUS_KM * 2} />
+                    <IndexLegend config={VISUALIZATION_MODES[visMode]} />
+                  </div>
+                </div>
+              )}
+            />
+          ) : (
+            // The indent matches the view picker's column, so the board keeps its left edge when it loads.
+            <div className="md:pl-32">
+              <div className="board-width">
+                <MapSheet bbox={bbox}>
+                  <div className="relative flex aspect-square flex-col items-center justify-center gap-6 overflow-hidden bg-well">
+                    <Logo theme={theme} className="h-auto w-2/5" />
+                    <p role="status" className="px-6 text-center text-muted">
+                      {isLoading ? 'Loading the satellite image…' : 'No image loaded.'}
+                    </p>
+                    {isLoading && <div className="scanline" />}
+                  </div>
+                </MapSheet>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <aside aria-label="Puzzle settings" className="space-y-5 border-t border-ink pt-5 lg:col-start-2 lg:row-start-2 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
+          <Segmented label="Puzzle type" options={PUZZLE_TYPES} value={puzzleType} disabled={isLoading} onChange={handlePuzzleTypeChange} />
+          <Segmented label="Grid size" options={GRID_SIZES} value={difficulty} disabled={isLoading} onChange={handleDifficultyChange} />
+
+          {!isPicking && (
+            <div className="space-y-2">
+              <button type="button" className="btn btn-primary" onClick={handleNext} disabled={isLoading && mode === GameMode.RANDOM}>{nextLabel}</button>
+              {currentImage && outcome === 'playing' && (
+                <button type="button" className="btn" onClick={handleShowAnswer}>Show answer</button>
+              )}
+              {currentImage && outcome !== 'playing' && (
+                <button type="button" className="btn" onClick={() => resetGame()}>Play this map again</button>
+              )}
+              <p role="status" className="text-sm text-muted">
+                {outcome === 'revealed' ? 'Answer shown.' : outcome === 'solved' ? 'Solved.' : ''}
+              </p>
+            </div>
+          )}
+
+          {currentImage && (
+            <details>
+              <summary className="min-h-[44px] cursor-pointer py-2.5 font-semibold">Reference image</summary>
+              <img src={currentImage} alt={`Finished satellite image of ${placeName}`} className="aspect-square w-full max-w-sm border border-ink" />
+            </details>
+          )}
+
+          <details>
+            <summary className="min-h-[44px] cursor-pointer py-2.5 font-semibold">How to play</summary>
+            <ul className="max-w-prose space-y-2 text-sm">
+              {HOW_TO_PLAY[puzzleType].map((line) => <li key={line}>{line}</li>)}
+            </ul>
+          </details>
+
+          <p className="text-sm text-muted">
+            Contains modified Copernicus Sentinel data, served by Microsoft Planetary Computer.
+          </p>
+        </aside>
       </main>
+
+      {showWinDialog && (
+        <WinDialog
+          placeName={placeName}
+          capturedAt={mosaicData?.dateString ?? ''}
+          nextLabel={nextLabel}
+          onNext={handleNext}
+          onClose={() => setShowWinDialog(false)}
+        />
+      )}
     </div>
   );
 };

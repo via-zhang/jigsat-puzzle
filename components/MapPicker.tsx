@@ -1,83 +1,84 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
+import { GeoLocation } from '../types';
 
-// Fix for Leaflet default icon issues in React
-const iconRetinaUrl = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-icon-2x.png';
-const iconUrl = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-icon.png';
-const shadowUrl = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-shadow.png';
+/** Sentinel-2 does not image the poles, and the crop box degenerates there. */
+const MAX_LATITUDE = 80;
 
-L.Marker.prototype.options.icon = L.icon({
-  iconRetinaUrl,
-  iconUrl,
-  shadowUrl,
-  iconSize: [25, 41],
-  iconAnchor: [12, 41],
-  popupAnchor: [1, -34],
-  tooltipAnchor: [16, -28],
-  shadowSize: [41, 41],
-});
+const pinIcon = L.divIcon({ className: 'map-pin', iconSize: [18, 18], iconAnchor: [9, 9] });
 
 interface MapPickerProps {
+  selected: GeoLocation | null;
   onLocationSelect: (lat: number, lng: number) => void;
-  initialLat?: number;
-  initialLng?: number;
 }
 
-export const MapPicker: React.FC<MapPickerProps> = ({ onLocationSelect, initialLat = 15, initialLng = 0 }) => {
-  const mapContainerRef = useRef<HTMLDivElement>(null);
-  const mapInstanceRef = useRef<L.Map | null>(null);
+export const MapPicker: React.FC<MapPickerProps> = ({ selected, onLocationSelect }) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const mapRef = useRef<L.Map | null>(null);
   const markerRef = useRef<L.Marker | null>(null);
+  // The map is created once, so its click handler reads the latest callback from here.
+  const onSelectRef = useRef(onLocationSelect);
+  onSelectRef.current = onLocationSelect;
 
   useEffect(() => {
-    if (!mapContainerRef.current) return;
+    const container = containerRef.current;
+    if (!container) return;
+    const map = L.map(container, { minZoom: 1 }).setView([15, 0], 1);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+      noWrap: true,
+      maxZoom: 19,
+      bounds: [[-90, -180], [90, 180]],
+    }).addTo(map);
+    map.on('click', ({ latlng }) => {
+      const lat = Math.max(-MAX_LATITUDE, Math.min(MAX_LATITUDE, latlng.lat));
+      onSelectRef.current(lat, latlng.wrap().lng);
+    });
+    mapRef.current = map;
 
-    if (!mapInstanceRef.current) {
-      // Initialize map with a better global view
-      const map = L.map(mapContainerRef.current).setView([initialLat, initialLng], 1.5);
-      
-      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-        noWrap: true,
-        bounds: [[-90, -180], [90, 180]]
-      }).addTo(map);
-
-      mapInstanceRef.current = map;
-
-      // Add click handler
-      map.on('click', (e) => {
-        const { lat, lng } = e.latlng;
-        // Wrap longitude to -180 to 180
-        const wrappedLng = (lng + 180) % 360 - 180;
-        
-        // Update marker logic
-        if (markerRef.current) {
-          markerRef.current.setLatLng([lat, wrappedLng]);
-        } else {
-          markerRef.current = L.marker([lat, wrappedLng]).addTo(map);
-        }
-
-        onLocationSelect(lat, wrappedLng);
-      });
-
-      // Handle resize
-      setTimeout(() => {
-        map.invalidateSize();
-      }, 100);
-    }
-
+    const observer = new ResizeObserver(() => map.invalidateSize());
+    observer.observe(container);
     return () => {
-      // Cleanup happens on unmount
-      if (mapInstanceRef.current) {
-        mapInstanceRef.current.remove();
-        mapInstanceRef.current = null;
-        markerRef.current = null;
-      }
+      observer.disconnect();
+      map.remove();
+      mapRef.current = null;
+      markerRef.current = null;
     };
   }, []);
 
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !selected) return;
+    const position: L.LatLngTuple = [selected.lat, selected.lng];
+    if (markerRef.current) markerRef.current.setLatLng(position);
+    else markerRef.current = L.marker(position, { icon: pinIcon, keyboard: false, interactive: false }).addTo(map);
+    if (!map.getBounds().contains(position)) map.panTo(position);
+  }, [selected]);
+
+  return <div ref={containerRef} aria-label="World map" className="relative z-0 h-[55vh] max-h-[520px] min-h-[300px] w-full" />;
+};
+
+/** Typed alternative to clicking the map, for keyboard and screen reader users. */
+export const CoordinateForm: React.FC<Omit<MapPickerProps, 'selected'>> = ({ onLocationSelect }) => {
+  const [lat, setLat] = useState('');
+  const [lng, setLng] = useState('');
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    onLocationSelect(Number(lat), Number(lng));
+  };
+
   return (
-    <div className="h-full w-full rounded-lg overflow-hidden border-2 border-slate-300 dark:border-slate-600 relative z-0 transition-colors">
-      <div ref={mapContainerRef} className="h-full w-full min-h-[300px] dark:brightness-[0.7] dark:grayscale-[0.5] dark:invert-[1] dark:hue-rotate-180 transition-[filter] duration-300" />
-    </div>
+    <form onSubmit={handleSubmit} className="grid grid-cols-2 gap-2">
+      <label className="text-sm text-muted">
+        Latitude
+        <input className="field figures mt-1" type="number" step="any" min={-MAX_LATITUDE} max={MAX_LATITUDE} required value={lat} onChange={(e) => setLat(e.target.value)} />
+      </label>
+      <label className="text-sm text-muted">
+        Longitude
+        <input className="field figures mt-1" type="number" step="any" min={-179} max={179} required value={lng} onChange={(e) => setLng(e.target.value)} />
+      </label>
+      <button type="submit" className="btn col-span-2">Go to coordinates</button>
+    </form>
   );
 };

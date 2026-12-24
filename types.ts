@@ -4,16 +4,17 @@ export interface GeoLocation {
   name?: string;
 }
 
-export interface DateRange {
-  start: string;
-  end: string;
+export enum GameMode {
+  RANDOM = 'RANDOM',
+  CHOOSE = 'CHOOSE'
 }
 
-export interface PuzzleState {
-  tiles: number[]; // Array of 9 rotation values (0, 90, 180, 270)
-  isComplete: boolean;
-  moves: number;
+export enum PuzzleType {
+  ROTATE = 'ROTATE',
+  JIGSAW = 'JIGSAW'
 }
+
+export type Difficulty = 2 | 3 | 4 | 5;
 
 export interface SentinelItem {
   id: string;
